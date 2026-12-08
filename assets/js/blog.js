@@ -1,9 +1,10 @@
 /* Blog de Yei City Concierge — lectura pública (listado y artículo) + funciones compartidas con el panel.
-   Requiere: blog-config.js, supabase-js (UMD) y DOMPurify. */
+   Requiere: blog-config.js, firebase-datos.js y DOMPurify. */
 (function(){
-  const C = window.BLOG_CONFIG || {};
-  const listo = !!(C.url && C.anonKey && window.supabase);
-  const sb = listo ? window.supabase.createClient(C.url, C.anonKey, { auth: { persistSession: false } }) : null;
+  const D = window.YDB || {};
+  const listo = !!D.listo;
+  const foto = u => !!(D.ES_FOTO && D.ES_FOTO.test(u || ''));
+  const img = u => D.src ? D.src(u) : `src="${esc(u)}"`;
   const root = document.documentElement;
   const es = () => root.dataset.lang === 'es';
   const t = (a, b) => `<span class="es">${a}</span><span class="en">${b}</span>`;
@@ -13,15 +14,22 @@
   const LIMPIO = {
     ALLOWED_TAGS: ['p','br','h2','h3','strong','b','em','i','u','s','blockquote','ul','ol','li','a','img','figure','figcaption','hr'],
     ALLOWED_ATTR: ['href','src','alt','title','target','rel'],
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#)/i
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#|foto:)/i
   };
-  function limpiar(html){
+  // crudo = para guardar (las fotos quedan como «foto:<id>»); si no, listas para mostrarse
+  function limpiar(html, crudo){
     if (!window.DOMPurify) return '';
     const h = DOMPurify.sanitize(html || '', LIMPIO);
-    const d = document.createElement('div'); d.innerHTML = h;
+    // <template>: el navegador no intenta cargar las imágenes mientras se preparan
+    const t = document.createElement('template'); t.innerHTML = h; const d = t.content;
     d.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener nofollow'; });
-    d.querySelectorAll('img').forEach(i => { if (!/^https:\/\//.test(i.getAttribute('src') || '')) { i.remove(); return; } i.loading = 'lazy'; i.decoding = 'async'; if (!i.alt) i.alt = ''; });
-    return d.innerHTML;
+    d.querySelectorAll('img').forEach(i => {
+      const s = i.getAttribute('src') || '', m = D.ES_FOTO && D.ES_FOTO.exec(s);
+      if (m){ if (!crudo){ const c = D.cache.get(m[1]); i.src = c || D.VACIA; i.dataset.foto = m[1]; if (c) i.dataset.ok = '1'; } }
+      else if (!/^https:\/\//.test(s)) { i.remove(); return; }
+      i.loading = 'lazy'; i.decoding = 'async'; if (!i.alt) i.alt = '';
+    });
+    return t.innerHTML;
   }
   const fecha = (iso) => iso ? new Intl.DateTimeFormat(es() ? 'es-ES' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso)) : '';
   const fechaHTML = (iso) => iso ? `<time datetime="${esc(iso)}" data-fecha="${esc(iso)}">${esc(fecha(iso))}</time>` : '';
@@ -38,7 +46,7 @@
   // artículo completo (lo usan la página pública y la vista previa del panel)
   function articuloHTML(p0, base, lang){
     const p = idioma(p0, lang);
-    const gal = Array.isArray(p.galeria) ? p.galeria.filter(g => g && /^https:\/\//.test(g.url)) : [];
+    const gal = Array.isArray(p.galeria) ? p.galeria.filter(g => g && (/^https:\/\//.test(g.url) || foto(g.url))) : [];
     return `
       <header class="bp-head">
         <p class="bp-date">${fechaHTML(p.publicado_en || p.actualizado || new Date().toISOString())}</p>
@@ -46,7 +54,7 @@
         ${p.subtitulo ? `<p class="bp-sub">${esc(p.subtitulo)}</p>` : ''}
         ${(p.etiquetas && p.etiquetas.length) ? `<p class="bl-tags bp-tags">${p.etiquetas.map(k => `<a href="${base}blog/?tema=${encodeURIComponent(k.toLowerCase())}">${esc(k)}</a>`).join('')}</p>` : ''}
       </header>
-      ${p.portada_url ? `<figure class="bp-cover"><img src="${esc(p.portada_url)}" alt="${esc(p.portada_alt || p.titulo)}" fetchpriority="high"></figure>` : ''}
+      ${p.portada_url ? `<figure class="bp-cover"><img ${img(p.portada_url)} alt="${esc(p.portada_alt || p.titulo)}" fetchpriority="high"></figure>` : ''}
       <div class="bp-body" lang="${p._l}">${cuerpoConCarrusel(limpiar(p.contenido), gal, p)}</div>
       <div class="bp-foot">
         <a class="back" href="${base}blog/"><svg><use href="#i-ar"/></svg>${t('Volver al blog', 'Back to the blog')}</a>
@@ -57,9 +65,9 @@
   function cuerpoConCarrusel(html, gal, p){
     if (!gal.length) return html;
     const car = gal.length === 1
-      ? `<figure class="bp-car bp-car-1"><img src="${esc(gal[0].url)}" alt="${esc(gal[0].alt || p.titulo)}" loading="lazy" decoding="async"></figure>`
+      ? `<figure class="bp-car bp-car-1"><img ${img(gal[0].url)} alt="${esc(gal[0].alt || p.titulo)}" loading="lazy" decoding="async"></figure>`
       : `<figure class="bp-car" aria-roledescription="carrusel" aria-label="${es() ? 'Fotografías' : 'Photos'}">
-          ${gal.map((g, i) => `<img class="${i ? '' : 'on'}" src="${esc(g.url)}" alt="${esc(g.alt || p.titulo)}" loading="${i < 2 ? 'eager' : 'lazy'}" decoding="async">`).join('')}
+          ${gal.map((g, i) => `<img class="${i ? '' : 'on'}" ${img(g.url)} alt="${esc(g.alt || p.titulo)}" loading="${i < 2 ? 'eager' : 'lazy'}" decoding="async">`).join('')}
           <button class="bp-car-b prev" type="button" aria-label="${es() ? 'Anterior' : 'Previous'}">‹</button>
           <button class="bp-car-b next" type="button" aria-label="${es() ? 'Siguiente' : 'Next'}">›</button>
           <span class="bp-car-n">1 / ${gal.length}</span>
@@ -99,7 +107,7 @@
     });
   }, 4500);
 
-  window.BLOG = { sb, listo, limpiar, articuloHTML, esc, fecha };
+  window.BLOG = { listo, limpiar, articuloHTML, esc, fecha };
 
   const vacio = (titulo, texto) => `<div class="bl-empty"><svg aria-hidden="true"><use href="#i-bell"/></svg><h2>${titulo}</h2><p>${texto}</p></div>`;
   const pronto = () => vacio(t('Muy pronto, nuevas historias', 'New stories coming soon'), t('Aquí compartiré anécdotas, experiencias y recomendaciones de Barcelona, la Costa Brava y República Dominicana.', 'Here I will share anecdotes, experiences and recommendations from Barcelona, the Costa Brava and the Dominican Republic.'));
@@ -110,7 +118,7 @@
   const tarjeta = (p0) => { const p = idioma(p0); return `
       <article class="bl-card bl-first">
         <a href="articulo/?a=${encodeURIComponent(p.slug)}" class="bl-link" data-leer="${esc(p.slug)}">
-          <figure>${p.portada_url ? `<img src="${esc(p.portada_url)}" alt="${esc(p.portada_alt || p.titulo)}" decoding="async">` : `<span class="bl-noimg"><svg aria-hidden="true"><use href="#i-bell"/></svg></span>`}</figure>
+          <figure>${p.portada_url ? `<img ${img(p.portada_url)} alt="${esc(p.portada_alt || p.titulo)}" decoding="async">` : `<span class="bl-noimg"><svg aria-hidden="true"><use href="#i-bell"/></svg></span>`}</figure>
           <div class="bl-tx">
             <p class="bl-date">${fechaHTML(p.publicado_en)}</p>
             <h2>${esc(p.titulo)}</h2>
@@ -122,7 +130,7 @@
       </article>`; };
   const vineta = (p0, i) => { const p = idioma(p0); return `
       <a class="vin" href="articulo/?a=${encodeURIComponent(p.slug)}" data-leer="${esc(p.slug)}" data-tags="${esc((p.etiquetas || []).join('|').toLowerCase())}">
-        <figure>${p.portada_url ? `<img src="${esc(p.portada_url)}" alt="${esc(p.portada_alt || p.titulo)}" loading="${i < 6 ? 'eager' : 'lazy'}" decoding="async">` : `<span class="bl-noimg"><svg aria-hidden="true"><use href="#i-bell"/></svg></span>`}</figure>
+        <figure>${p.portada_url ? `<img ${img(p.portada_url)} alt="${esc(p.portada_alt || p.titulo)}" loading="${i < 6 ? 'eager' : 'lazy'}" decoding="async">` : `<span class="bl-noimg"><svg aria-hidden="true"><use href="#i-bell"/></svg></span>`}</figure>
         <p class="bl-date">${fechaHTML(p.publicado_en)}</p>
         <h2>${esc(p.titulo)}</h2>
         ${chips(p.etiquetas)}
@@ -130,10 +138,8 @@
       </a>`; };
   async function listado(el){
     if (!listo){ el.innerHTML = pronto(); return; }
-    const { data, error: e } = await sb.from('blog_posts')
-      .select('slug,titulo,descripcion,portada_url,portada_alt,etiquetas,publicado_en,titulo_en,descripcion_en,portada_alt_en')
-      .eq('estado', 'publicado').order('publicado_en', { ascending: false }).limit(200);
-    if (e){ el.innerHTML = error(); return; }
+    let data;
+    try { data = await D.postsPublicados(); } catch (e){ el.innerHTML = error(); return; }
     if (!data.length){ el.innerHTML = pronto(); return; }
     activarLector(el);
     if (data.length === 1){ const una = () => el.innerHTML = `<div class="bl-grid">${tarjeta(data[0])}</div>`; una(); alCambiarIdioma.push(una); return; }
@@ -182,9 +188,8 @@
     const art = lector.querySelector('.bp');
     art.innerHTML = `<p class="bp-date" style="text-align:center">${t('Cargando…', 'Loading…')}</p>`;
     lector.classList.add('on'); document.body.style.overflow = 'hidden'; lector.scrollTop = 0;
-    const { data } = await sb.from('blog_posts')
-      .select('slug,titulo,subtitulo,descripcion,portada_url,portada_alt,contenido,galeria,etiquetas,publicado_en,actualizado,titulo_en,subtitulo_en,descripcion_en,portada_alt_en,contenido_en')
-      .eq('slug', slug).eq('estado', 'publicado').maybeSingle();
+    let data = null;
+    try { data = await D.postPublicado(slug); } catch (e){}
     const pintaArt = () => { if (!lector.classList.contains('on')) return; art.innerHTML = data ? articuloHTML(data, '../') : vacio(t('Este artículo no está disponible', 'This article is not available'), ''); if (data) document.title = `${idioma(data).titulo} · Yei City Concierge`; };
     pintaArt(); alCambiarIdioma.splice(0, alCambiarIdioma.length, ...alCambiarIdioma.filter(fn => !fn.lector)); pintaArt.lector = true; alCambiarIdioma.push(pintaArt);
     lector.querySelector('.lector-x').focus();
@@ -207,10 +212,8 @@
     const noEsta = () => { el.innerHTML = vacio(t('Este artículo no está disponible', 'This article is not available'), `<a class="btn btn-dark" href="../">${t('Ver todas las publicaciones', 'See all posts')}<span class="ar"><svg width="14" height="14"><use href="#i-ar"/></svg></span></a>`); meta('robots', 'noindex'); };
     if (!listo){ el.innerHTML = pronto(); return; }
     if (!/^[a-z0-9-]{1,90}$/.test(slug)){ noEsta(); return; }
-    const { data, error: e } = await sb.from('blog_posts')
-      .select('slug,titulo,subtitulo,descripcion,portada_url,portada_alt,contenido,galeria,etiquetas,publicado_en,actualizado,titulo_en,subtitulo_en,descripcion_en,portada_alt_en,contenido_en')
-      .eq('slug', slug).eq('estado', 'publicado').maybeSingle();
-    if (e){ el.innerHTML = error(); return; }
+    let data;
+    try { data = await D.postPublicado(slug); } catch (e){ el.innerHTML = error(); return; }
     if (!data){ noEsta(); return; }
     const url = `https://yeicityconcierge.es/blog/articulo/?a=${encodeURIComponent(slug)}`;
     const pinta = () => { const v = idioma(data); el.innerHTML = articuloHTML(data, '../../');
@@ -218,10 +221,10 @@
       meta('description', v.descripcion || v.subtitulo || v.titulo);
       meta('og:title', v.titulo, true); meta('og:description', v.descripcion || '', true); meta('og:type', 'article', true); meta('og:url', url, true); };
     pinta(); alCambiarIdioma.push(pinta);
-    if (data.portada_url) meta('og:image', data.portada_url, true);
+    if (/^https:\/\//.test(data.portada_url || '')) meta('og:image', data.portada_url, true);
     const c = document.querySelector('link[rel="canonical"]'); if (c) c.href = url;
     const ld = document.createElement('script'); ld.type = 'application/ld+json';
-    ld.textContent = JSON.stringify({ '@context': 'https://schema.org', '@type': 'BlogPosting', headline: data.titulo, description: data.descripcion || undefined, image: data.portada_url || undefined, datePublished: data.publicado_en, dateModified: data.actualizado, author: { '@type': 'Person', name: 'Yeila Castillo Castillo' }, publisher: { '@type': 'Organization', name: 'Yei City Concierge' }, mainEntityOfPage: url });
+    ld.textContent = JSON.stringify({ '@context': 'https://schema.org', '@type': 'BlogPosting', headline: data.titulo, description: data.descripcion || undefined, image: /^https:\/\//.test(data.portada_url || '') ? data.portada_url : undefined, datePublished: data.publicado_en, dateModified: data.actualizado, author: { '@type': 'Person', name: 'Yeila Castillo Castillo' }, publisher: { '@type': 'Organization', name: 'Yei City Concierge' }, mainEntityOfPage: url });
     document.head.appendChild(ld);
   }
 

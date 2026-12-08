@@ -2,11 +2,10 @@
    1) Automáticas: se leen de la ficha de Google con la API de Places (New).
       La clave va restringida en Google Cloud a yeicityconcierge.es y solo a Places API (New), con tope diario de consultas.
       Cada visitante consulta Google como mucho una vez cada 6 horas por idioma (se guarda en su navegador).
-   2) De reserva: las que la clienta copie a mano en su panel (/admin → Reseñas), guardadas en Supabase.
+   2) Las que la clienta copie a mano en su panel (/admin → Reseñas), guardadas en Firebase (firebase-datos.js).
    Sin reseñas, la sección queda como invitación a dejar la primera en Google. */
 (function(){
   const sec = document.getElementById('opiniones'); if (!sec) return;
-  const C = window.BLOG_CONFIG || {};
   const GOOGLE_KEY = '';   // clave de API de Google (AIza…), restringida a la web; vacía = solo reseñas del panel
   const PLACE_ID = 'ChIJJVc_jzINUYQRdqEV_XrRHJI';   // ficha de Google de Yei City Concierge
   const CACHE_H = 6;
@@ -63,9 +62,8 @@
   let panel = null;
   async function delPanel(){
     if (panel) return panel;
-    if (!(C.url && C.anonKey)) return [];
-    const r = await fetch(C.url + '/rest/v1/resenas?select=nombre,texto,texto_en,estrellas,fecha&publicada=eq.true&order=fecha.desc&limit=30', { headers: { apikey: C.anonKey } });
-    return (panel = r.ok ? await r.json() : []);
+    if (!(window.YDB && YDB.listo)) return [];
+    return (panel = (await YDB.resenasVisibles()).slice(0, 30));
   }
   let cargando = null;
   function cargar(){

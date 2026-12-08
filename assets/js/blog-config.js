@@ -1,9 +1,13 @@
-/* Conexión del blog con Supabase (Project Settings → API).
-   Solo van aquí la URL del proyecto y la clave PÚBLICA "anon": está pensada para ir en la web.
-   La seguridad la dan las políticas de la base de datos (ver _herramientas/blog-supabase.sql).
-   NUNCA pongas aquí la clave "service_role". */
+/* Conexión del blog y las reseñas con Firebase (Configuración del proyecto → Tus apps → web).
+   Estos datos son PÚBLICOS: están pensados para ir en la web. La seguridad la dan las reglas de Firestore
+   (ver _herramientas/firestore.rules): cualquiera lee lo publicado y solo la cuenta de la clienta puede escribir. */
 window.BLOG_CONFIG = {
-  url: 'https://tgxiyfujkabcjcxpkcqw.supabase.co',
-  anonKey: 'sb_publishable_pZLgJwvyF6pZ2_Fu86VJsA_Eo99GH7E',  // clave pública (publishable)
-  bucket: 'blog'
+  firebase: {
+    apiKey: 'AIzaSyCWbgZ7SgVw7-NPV5Udgon4nscy_nPhtTQ',
+    authDomain: 'yeicityconcierge-a9fc8.firebaseapp.com',
+    projectId: 'yeicityconcierge-a9fc8',
+    storageBucket: 'yeicityconcierge-a9fc8.firebasestorage.app',
+    messagingSenderId: '1012376719544',
+    appId: '1:1012376719544:web:c7d71b647d4e495d7f644d'
+  }
 };

@@ -1,86 +1,60 @@
 /* Panel privado del blog (/admin). Todo en español.
-   Seguridad: inicio de sesión de Supabase + políticas RLS en la base de datos (solo blog_admins puede escribir).
-   Requiere: blog-config.js, supabase-js, DOMPurify, Quill y blog.js (para la vista previa). */
+   Seguridad: inicio de sesión de Firebase + reglas de Firestore (solo la cuenta de la clienta puede escribir).
+   La contraseña olvidada se cambia en la página segura de Firebase (el enlace del correo NO abre el panel).
+   Requiere: blog-config.js, Firebase compat (app, auth, firestore), firebase-datos.js, DOMPurify, Quill y blog.js. */
 (function(){
-  const C = window.BLOG_CONFIG || {};
   const $ = s => document.querySelector(s);
   const app = $('#app');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
   const aviso = (m, malo) => { const t = $('#toast'); t.textContent = m; t.className = 'toast show' + (malo ? ' bad' : ''); clearTimeout(aviso.t); aviso.t = setTimeout(() => t.className = 'toast', 4200); };
+  const Y = window.YDB || {}, A = Y.admin;
+  const img = u => Y.src ? Y.src(u) : `src="${esc(u)}"`;
 
-  if (!(C.url && C.anonKey && window.supabase)){
-    app.innerHTML = `<div class="card narrow"><h1>Panel de mi blog</h1><p>El blog todavía no está conectado a su base de datos. Falta rellenar <code>assets/js/blog-config.js</code> con los datos de Supabase.</p></div>`;
+  if (!A){
+    app.innerHTML = `<div class="card narrow"><h1>Panel de mi blog</h1><p>El blog todavía no está conectado a su base de datos. Falta rellenar <code>assets/js/blog-config.js</code> con los datos de Firebase.</p></div>`;
     return;
   }
-  // si se llega desde el enlace de "restablecer contraseña", NO se abre el panel hasta crear una contraseña nueva
-  // (se recuerda en la pestaña, así que recargar no se lo salta)
-  const RECUP = 'ycc-recuperar';
-  const recuperando = () => { try { return sessionStorage.getItem(RECUP) === '1'; } catch (e) { return false; } };
-  const marcarRecuperacion = on => { try { on ? sessionStorage.setItem(RECUP, '1') : sessionStorage.removeItem(RECUP); } catch (e) {} };
-  if (/type=recovery/.test(location.hash + location.search)) marcarRecuperacion(true);
-  const sb = window.supabase.createClient(C.url, C.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-  const B = C.bucket || 'blog';
   let posts = [], filtro = 'todas', editando = null, quill = null, quillEn = null, sucio = false;
 
   addEventListener('beforeunload', e => { if (sucio){ e.preventDefault(); e.returnValue = ''; } });
 
   // ---------------- sesión ----------------
+  const errorAcceso = e => ({
+    'auth/invalid-credential': 'Correo o contraseña incorrectos.', 'auth/wrong-password': 'Correo o contraseña incorrectos.', 'auth/user-not-found': 'Correo o contraseña incorrectos.',
+    'auth/invalid-email': 'El correo electrónico no es válido.', 'auth/user-disabled': 'Esta cuenta está desactivada. Avisa a TESSEN.',
+    'auth/too-many-requests': 'Demasiados intentos seguidos. Espera unos minutos o pulsa «¿Has olvidado tu contraseña?».',
+    'auth/network-request-failed': 'No hay conexión a internet. Revísala y vuelve a intentarlo.'
+  }[e && e.code] || 'No se ha podido entrar. Inténtalo de nuevo en unos minutos.');
   function login(msg){
-    sucio = false;
+    sucio = false; $('#who').innerHTML = '';
     app.innerHTML = `<form class="card narrow" id="fLogin" autocomplete="on">
       <h1>Panel de mi blog</h1><p class="muted">Entra con tu correo y tu contraseña.</p>
       ${msg ? `<p class="msg">${esc(msg)}</p>` : ''}
       <label>Correo electrónico<input type="email" name="email" required autocomplete="username"></label>
-      <label>Contraseña<input type="password" name="pass" required autocomplete="current-password" minlength="8"></label>
+      <label>Contraseña<input type="password" name="pass" required autocomplete="current-password" minlength="6"></label>
       <button class="btn btn-dark" type="submit">Entrar</button>
       <button class="link" type="button" id="olvido">¿Has olvidado tu contraseña?</button>
     </form>`;
     $('#fLogin').addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target, b = f.querySelector('[type=submit]'); b.disabled = true; b.textContent = 'Entrando…';
-      const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.pass.value });
-      if (error){ b.disabled = false; b.textContent = 'Entrar'; aviso('Correo o contraseña incorrectos.', true); return; }
-      entrar();
+      try { await A.entrar(f.email.value.trim(), f.pass.value); }   // al entrar, alCambiarSesion abre el panel
+      catch (err){ b.disabled = false; b.textContent = 'Entrar'; aviso(errorAcceso(err), true); }
     });
     $('#olvido').addEventListener('click', async () => {
       const email = $('#fLogin').email.value.trim();
       if (!email){ aviso('Escribe primero tu correo electrónico.', true); return; }
-      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
-      if (!error){ aviso('Te hemos enviado un correo para crear una contraseña nueva. Revisa también la carpeta de spam.'); return; }
-      const m = String(error.message || '');
-      aviso(/rate|limit|seconds|security purposes/i.test(m) ? 'Ya se ha pedido hace poco. Espera unos minutos y vuelve a intentarlo.'
-        : /not authorized|authorized/i.test(m) ? 'El servidor de correo no puede escribir a esta dirección todavía. Avisa a TESSEN.'
-        : 'No se ha podido enviar el correo (' + m + '). Avisa a TESSEN.', true);
-      console.warn('Recuperar contraseña:', m);
+      try { await A.recordar(email); aviso('Si el correo es el de tu cuenta, te llegará un enlace para crear una contraseña nueva. Revisa también la carpeta de spam.'); }
+      catch (err){ aviso(err && err.code === 'auth/too-many-requests' ? 'Ya se ha pedido hace poco. Espera unos minutos y vuelve a intentarlo.' : err && err.code === 'auth/invalid-email' ? 'El correo electrónico no es válido.' : 'No se ha podido enviar el correo. Inténtalo más tarde o avisa a TESSEN.', true); }
     });
   }
-  function nuevaClave(){
-    sucio = false; $('#who').innerHTML = '';
-    app.innerHTML = `<form class="card narrow" id="fClave"><h1>Crea tu contraseña nueva</h1>
-      <p style="margin:0 0 6px;color:var(--muted)">Para entrar en tu blog tienes que elegir una contraseña nueva.</p>
-      <label>Contraseña nueva (mínimo 10 caracteres)<input type="password" name="p1" required minlength="10" autocomplete="new-password"></label>
-      <label>Repítela<input type="password" name="p2" required minlength="10" autocomplete="new-password"></label>
-      <button class="btn btn-dark" type="submit">Guardar contraseña y entrar</button>
-      <button class="link" type="button" id="cancelarClave">Cancelar y cerrar sesión</button></form>`;
-    $('#fClave').addEventListener('submit', async e => {
-      e.preventDefault(); const f = e.target;
-      if (f.p1.value !== f.p2.value){ aviso('Las contraseñas no coinciden.', true); return; }
-      const { error } = await sb.auth.updateUser({ password: f.p1.value });
-      if (error){ aviso(/different|same/i.test(error.message || '') ? 'La contraseña nueva tiene que ser distinta de la anterior.' : 'No se ha podido cambiar la contraseña.', true); return; }
-      marcarRecuperacion(false); aviso('Contraseña guardada.'); entrar();
-    });
-    $('#cancelarClave').addEventListener('click', async () => { marcarRecuperacion(false); await sb.auth.signOut(); login(); });
-  }
-  async function entrar(){
-    const { data: { session } } = await sb.auth.getSession();
-    if (!session){ marcarRecuperacion(false); login(); return; }
-    if (recuperando()){ nuevaClave(); return; }
-    const { data: ok, error } = await sb.rpc('es_admin_blog');
-    if (error || !ok){ await sb.auth.signOut(); login('Esta cuenta no tiene permiso para gestionar el blog.'); return; }
-    $('#who').innerHTML = `<span>${esc(session.user.email)}</span><button class="link" id="salir">Cerrar sesión</button>`;
-    $('#salir').addEventListener('click', async () => { if (sucio && !confirm('Tienes cambios sin guardar. ¿Salir igualmente?')) return; await sb.auth.signOut(); $('#who').innerHTML = ''; login(); });
+  async function entrar(user){
+    if (!user){ login(); return; }
+    app.innerHTML = '<p class="muted" style="text-align:center">Cargando…</p>';
+    if (!(await A.esAdmin())){ await A.salir(); login('Esta cuenta no tiene permiso para gestionar el blog.'); return; }
+    $('#who').innerHTML = `<span>${esc(user.email)}</span><button class="link" id="salir">Cerrar sesión</button>`;
+    $('#salir').addEventListener('click', async () => { if (sucio && !confirm('Tienes cambios sin guardar. ¿Salir igualmente?')) return; sucio = false; await A.salir(); });
     panel();
   }
-  sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY'){ marcarRecuperacion(true); nuevaClave(); } });
 
   // ---------------- listado ----------------
   const ETQ = { publicado: 'Publicada', borrador: 'Borrador', retirado: 'Retirada' };
@@ -94,13 +68,13 @@
     $('#nueva').addEventListener('click', () => editor(null));
     enlazarPestanas();
     app.querySelectorAll('[data-f]').forEach(b => b.addEventListener('click', () => { filtro = b.dataset.f; panel(); }));
-    const { data, error } = await sb.from('blog_posts').select('id,slug,titulo,descripcion,portada_url,estado,publicado_en,actualizado').order('actualizado', { ascending: false });
-    if (error){ $('#lista').innerHTML = '<p class="msg">No se han podido cargar las publicaciones.</p>'; return; }
+    let data;
+    try { data = await A.posts(); } catch (e){ $('#lista').innerHTML = '<p class="msg">No se han podido cargar las publicaciones.</p>'; return; }
     posts = data;
     const vis = posts.filter(p => filtro === 'todas' || p.estado === filtro);
     $('#lista').innerHTML = vis.length ? '<div class="pp-grid">' + vis.map(p => `
       <article class="pp-card">
-        <button class="pp-cov" data-ed="${p.id}" aria-label="Editar ${esc(p.titulo)}">${p.portada_url ? `<img src="${esc(p.portada_url)}" alt="" loading="lazy">` : '<svg aria-hidden="true"><use href="#i-bell"/></svg>'}</button>
+        <button class="pp-cov" data-ed="${p.id}" aria-label="Editar ${esc(p.titulo)}">${p.portada_url ? `<img ${img(p.portada_url)} alt="" loading="lazy">` : '<svg aria-hidden="true"><use href="#i-bell"/></svg>'}</button>
         <div class="pp-body">
           <span class="est est-${p.estado}">${ETQ[p.estado]}</span>
           <b>${esc(p.titulo)}</b>
@@ -113,8 +87,9 @@
         </div>
       </article>`).join('') + '</div>' : `<div class="empty">${filtro === 'todas' ? 'Todavía no hay publicaciones. Pulsa «Nueva publicación» para escribir la primera.' : 'No hay publicaciones en este apartado.'}</div>`;
     app.querySelectorAll('[data-ed]').forEach(b => b.addEventListener('click', async () => {
-      const { data: p, error: e } = await sb.from('blog_posts').select('*').eq('id', b.dataset.ed).single();
-      if (e){ aviso('No se ha podido abrir la publicación.', true); return; } editor(p);
+      let p = null; try { p = await A.post(b.dataset.ed); } catch (e){}
+      if (!p){ aviso('No se ha podido abrir la publicación.', true); return; }
+      await Y.fotos(fotosDe(p)); editor(p);
     }));
     app.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => eliminar(posts.find(p => p.id === b.dataset.del))));
   }
@@ -147,9 +122,8 @@
       try { await navigator.clipboard.writeText(PIDE_RESENA); aviso('Enlace copiado. Pégalo en WhatsApp o en un email.'); }
       catch (e){ prompt('Copia el enlace:', PIDE_RESENA); }
     });
-    const { data, error } = await sb.from('resenas').select('*').order('fecha', { ascending: false });
-    if (error){ $('#lista').innerHTML = '<p class="msg">No se han podido cargar las reseñas. Si es la primera vez, falta crear la tabla «resenas» en Supabase.</p>'; return; }
-    const lst = data || [];
+    let lst;
+    try { lst = await A.resenas(); } catch (e){ $('#lista').innerHTML = '<p class="msg">No se han podido cargar las reseñas. Revisa tu conexión.</p>'; return; }
     $('#lista').innerHTML = lst.length ? '<div class="rs-grid">' + lst.map(r => `
       <article class="rs-card${r.publicada ? '' : ' oculta'}">
         <div class="rs-top"><span class="rs-st" aria-label="${r.estrellas} estrellas">${ESTR(r.estrellas)}</span><span class="est ${r.publicada ? 'est-publicado' : 'est-retirado'}">${r.publicada ? 'Visible en la web' : 'Oculta'}</span></div>
@@ -167,15 +141,13 @@
     app.querySelectorAll('[data-red]').forEach(b => b.addEventListener('click', () => formResena(buscar(b.dataset.red))));
     app.querySelectorAll('[data-rvis]').forEach(b => b.addEventListener('click', async () => {
       const r = buscar(b.dataset.rvis);
-      const { error: e } = await sb.from('resenas').update({ publicada: !r.publicada }).eq('id', r.id);
-      if (e){ aviso('No se ha podido cambiar.', true); return; }
+      try { await A.guardarResena(r.id, { publicada: !r.publicada }); } catch (e){ aviso('No se ha podido cambiar.', true); return; }
       aviso(r.publicada ? 'Reseña oculta: ya no se ve en la web.' : 'Reseña visible en la web.'); resenas();
     }));
     app.querySelectorAll('[data-rdel]').forEach(b => b.addEventListener('click', async () => {
       const r = buscar(b.dataset.rdel);
       if (!confirm(`¿Eliminar la reseña de «${r.nombre}» para siempre?\n\nSi solo quieres quitarla de la web, pulsa «Ocultar».`)) return;
-      const { error: e } = await sb.from('resenas').delete().eq('id', r.id);
-      if (e){ aviso('No se ha podido eliminar.', true); return; }
+      try { await A.borrarResena(r.id); } catch (e){ aviso('No se ha podido eliminar.', true); return; }
       aviso('Reseña eliminada.'); resenas();
     }));
   }
@@ -203,33 +175,22 @@
       const fila = { nombre: fm.nombre.value.trim(), estrellas: +fm.estrellas.value, fecha: fm.fecha.value, texto: fm.texto.value.trim(), texto_en: fm.texto_en.value.trim() || null, publicada: fm.publicada.checked };
       if (!fila.nombre || !fila.texto){ aviso('Faltan el nombre o el texto.', true); return; }
       const b = fm.querySelector('[type=submit]'); b.disabled = true;
-      const { error } = r ? await sb.from('resenas').update(fila).eq('id', r.id) : await sb.from('resenas').insert(fila);
+      try { await A.guardarResena(r ? r.id : null, fila); } catch (e){ b.disabled = false; aviso('No se ha podido guardar la reseña.', true); return; }
       b.disabled = false;
-      if (error){ aviso('No se ha podido guardar la reseña.', true); return; }
       sucio = false; aviso(fila.publicada ? 'Reseña guardada y visible en la web.' : 'Reseña guardada (oculta).'); resenas();
     });
     box.scrollIntoView({ behavior: 'smooth', block: 'start' }); fm.nombre.focus({ preventScroll: true });
   }
 
   // tras guardar: borra del almacén las fotos de este artículo que ya no se usan (portada cambiada, fotos quitadas…)
-  async function limpiarFotos(p){
-    try {
-      const carpeta = `posts/${p.id}`;
-      const { data: fs } = await sb.storage.from(B).list(carpeta, { limit: 1000 });
-      if (!fs || !fs.length) return;
-      const usado = [p.portada_url, ...(p.galeria || []).map(g => g.url), p.contenido, p.contenido_en].filter(Boolean).join(' ');
-      const sobran = fs.map(x => x.name).filter(n => !usado.includes(`${carpeta}/${n}`)).map(n => `${carpeta}/${n}`);
-      if (sobran.length) await sb.storage.from(B).remove(sobran);
-    } catch (e){}
-  }
+  const limpiarFotos = p => A.limpiarFotos(p);
+  // todas las fotos («foto:<id>») que usa un artículo: portada, galería y las que van dentro del texto
+  const fotosDe = p => [p.portada_url, ...(p.galeria || []).map(g => g.url), ...String((p.contenido || '') + (p.contenido_en || '')).match(/foto:[A-Za-z0-9_-]+/g) || []]
+    .map(u => { const m = Y.ES_FOTO.exec(u || ''); return m && m[1]; }).filter(Boolean);
 
   async function eliminar(p){
     if (!confirm(`¿Eliminar «${p.titulo}» para siempre?\n\nSe borrarán el texto y sus fotos. Esta acción no se puede deshacer.\nSi solo quieres quitarla de la web, ábrela y pulsa «Retirar».`)) return;
-    const carpeta = `posts/${p.id}`;
-    const { data: fs } = await sb.storage.from(B).list(carpeta, { limit: 1000 });
-    if (fs && fs.length) await sb.storage.from(B).remove(fs.map(x => `${carpeta}/${x.name}`));
-    const { error } = await sb.from('blog_posts').delete().eq('id', p.id);
-    if (error){ aviso('No se ha podido eliminar.', true); return; }
+    try { await A.borrarPost(p.id); } catch (e){ aviso('No se ha podido eliminar.', true); return; }
     aviso('Publicación eliminada.'); panel();
   }
 
@@ -239,12 +200,20 @@
     if (!TIPOS.includes(file.type)) throw new Error('Solo se admiten fotos JPG, PNG o WEBP.');
     if (file.size > 25 * 1024 * 1024) throw new Error('La foto pesa demasiado (máximo 25 MB).');
     const img = await createImageBitmap(file);
-    const k = Math.min(1, 1800 / Math.max(img.width, img.height));
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
     const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
-    if (!blob || blob.size > 5 * 1024 * 1024) throw new Error('No se ha podido preparar la foto.');
+    const blob = await ajustar(c);
+    if (!blob) throw new Error('No se ha podido preparar la foto.');
     return blob;
+  }
+  // baja la calidad poco a poco hasta que la foto quepa en la base de datos (≈700 KB)
+  async function ajustar(c){
+    for (const q of [.85, .78, .7, .62, .55]){
+      const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+      if (b && b.size <= 700 * 1024) return b;
+    }
+    return null;
   }
   // portada: la clienta la encuadra en un recuadro 3:2 (la misma forma que en la web) y se guarda a alta calidad
   function recortar(file){
@@ -284,12 +253,10 @@
         ov.querySelector('[data-c="no"]').addEventListener('click', () => fin(null));
         ov.querySelector('[data-c="si"]').addEventListener('click', async () => {
           const s = base() * z, sx = -x / s, sy = -y / s, sw = W() / s, sh = H() / s;
-          const ow = Math.round(Math.min(2000, sw)), oh = Math.round(ow * 2 / 3);  // nunca se amplía más que el original
+          const ow = Math.round(Math.min(1800, sw)), oh = Math.round(ow * 2 / 3);  // nunca se amplía más que el original
           const c = document.createElement('canvas'); c.width = ow; c.height = oh;
           const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, sx, sy, sw, sh, 0, 0, ow, oh);
-          let blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .9));
-          if (blob && blob.size > 5 * 1024 * 1024) blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .8));
-          fin(blob);
+          fin(await ajustar(c));
         });
       };
       img.src = url;
@@ -297,10 +264,8 @@
   }
   async function subir(file, id){
     const blob = file.__listo ? file : await comprimir(file);
-    const ruta = `posts/${id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
-    const { error } = await sb.storage.from(B).upload(ruta, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
-    if (error) throw new Error('No se ha podido subir la foto.');
-    return sb.storage.from(B).getPublicUrl(ruta).data.publicUrl;
+    try { return await A.subirFoto(blob, id); }
+    catch (e){ throw new Error(e && /ocupa/.test(e.message) ? e.message : 'No se ha podido subir la foto.'); }
   }
   const elegir = (multiple) => new Promise(r => { const i = document.createElement('input'); i.type = 'file'; i.accept = TIPOS.join(','); i.multiple = !!multiple; i.onchange = () => r([...i.files]); i.click(); });
 
@@ -308,7 +273,7 @@
   const slugDe = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'articulo';
   function editor(p){
     const nuevo = !p;
-    p = p || { id: crypto.randomUUID(), titulo: '', subtitulo: '', descripcion: '', portada_url: '', portada_alt: '', contenido: '', galeria: [], estado: 'borrador' };
+    p = p || { id: A.nuevoId(), titulo: '', subtitulo: '', descripcion: '', portada_url: '', portada_alt: '', contenido: '', galeria: [], estado: 'borrador' };
     editando = { ...p, galeria: Array.isArray(p.galeria) ? p.galeria.slice() : [], nuevo };
     app.innerHTML = `<div class="top"><div><button class="link" id="volver">← Volver al panel</button><h1>${nuevo ? 'Nueva publicación' : 'Editar publicación'}</h1>
         <p class="muted">Estado: <span class="est est-${p.estado}">${ETQ[p.estado]}</span></p></div></div>
@@ -333,7 +298,7 @@
           <h2 class="id-h">Común a los dos idiomas</h2>
           <label><span>Palabras clave <span class="opt">(separadas por comas; sirven para buscar en el blog. Ej.: velero, Barcelona, aniversario)</span></span><input id="eTags" maxlength="300" value="${esc((p.etiquetas || []).join(', '))}"></label>
           <div class="fld"><span class="lbl">Imagen de portada</span>
-            <div class="cover" id="eCov">${p.portada_url ? `<img src="${esc(p.portada_url)}" alt="">` : '<span>Sin portada</span>'}</div>
+            <div class="cover" id="eCov">${p.portada_url ? `<img ${img(p.portada_url)} alt="">` : '<span>Sin portada</span>'}</div>
             <div class="row-b"><button class="btn btn-line" id="bCov" type="button">${p.portada_url ? 'Cambiar portada' : 'Elegir portada'}</button>${p.portada_url ? '<button class="link bad" id="qCov" type="button">Quitar</button>' : ''}</div>
             <label><span>Descripción de la foto en español <span class="opt">(para personas con discapacidad visual y para Google)</span></span><input id="eAlt" maxlength="200" value="${esc(p.portada_alt)}"></label>
             <label><span>Photo description in English <span class="opt">(opcional)</span></span><input id="eAltEn" maxlength="200" value="${esc(p.portada_alt_en)}"></label></div>
@@ -367,7 +332,7 @@
       try {
         const blob = await recortar(file); if (!blob) return;
         blob.__listo = true;
-        aviso('Subiendo portada…'); editando.portada_url = await subir(blob, editando.id); $('#eCov').innerHTML = `<img src="${esc(editando.portada_url)}" alt="">`; sucio = true; aviso('Portada lista.'); }
+        aviso('Subiendo portada…'); editando.portada_url = await subir(blob, editando.id); $('#eCov').innerHTML = `<img ${img(editando.portada_url)} alt="">`; sucio = true; aviso('Portada lista.'); }
       catch (e){ aviso(e.message, true); }
     });
     const q = $('#qCov'); if (q) q.addEventListener('click', () => { editando.portada_url = ''; $('#eCov').innerHTML = '<span>Sin portada</span>'; sucio = true; });
@@ -388,27 +353,40 @@
   }
   async function fotoEnTexto(q){
     const [file] = await elegir(false); if (!file) return;
-    try { aviso('Subiendo foto…'); const url = await subir(file, editando.id); const r = q.getSelection(true); q.insertEmbed(r ? r.index : q.getLength(), 'image', url, 'user'); aviso('Foto añadida.'); }
+    try { aviso('Subiendo foto…'); const ref = await subir(file, editando.id); const r = q.getSelection(true); q.insertEmbed(r ? r.index : q.getLength(), 'image', Y.cache.get(ref.slice(5)), 'user'); aviso('Foto añadida.'); }
     catch (e){ aviso(e.message, true); }
   }
   function pintarGaleria(){
     const g = $('#eGal');
-    g.innerHTML = editando.galeria.map((x, i) => `<figure><img src="${esc(x.url)}" alt=""><button type="button" data-q="${i}" aria-label="Quitar foto">×</button></figure>`).join('') || '<span class="muted">Sin fotografías adicionales.</span>';
+    g.innerHTML = editando.galeria.map((x, i) => `<figure><img ${img(x.url)} alt=""><button type="button" data-q="${i}" aria-label="Quitar foto">×</button></figure>`).join('') || '<span class="muted">Sin fotografías adicionales.</span>';
     g.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { editando.galeria.splice(+b.dataset.q, 1); sucio = true; pintarGaleria(); }));
+  }
+  const aRef = html => { const t = document.createElement('template'); t.innerHTML = html; const d = t.content;
+    d.querySelectorAll('img').forEach(i => { const s = i.getAttribute('src') || ''; if (/^data:/.test(s)){ const id = Y.deDato.get(s); if (id) i.setAttribute('src', 'foto:' + id); else i.remove(); } });
+    return t.innerHTML; };
+  // fotos pegadas directamente en el texto (no subidas con el botón): se suben antes de guardar
+  async function subirPegadas(q){
+    for (const i of [...q.root.querySelectorAll('img')]){
+      const s = i.getAttribute('src') || '';
+      if (!/^data:image\//.test(s) || Y.deDato.has(s)) continue;
+      try { const blob = await (await fetch(s)).blob(); const ref = await subir(blob, editando.id); i.setAttribute('src', Y.cache.get(ref.slice(5))); }
+      catch (e){ i.remove(); }
+    }
   }
   function datos(){
     return {
       titulo: $('#eTit').value.trim(), subtitulo: $('#eSub').value.trim() || null, descripcion: $('#eDes').value.trim() || null,
       portada_url: editando.portada_url || null, portada_alt: $('#eAlt').value.trim() || null,
-      contenido: window.BLOG.limpiar(quill.root.innerHTML === '<p><br></p>' ? '' : quill.root.innerHTML),
+      contenido: window.BLOG.limpiar(aRef(quill.root.innerHTML === '<p><br></p>' ? '' : quill.root.innerHTML), true),
       titulo_en: $('#eTitEn').value.trim() || null, subtitulo_en: $('#eSubEn').value.trim() || null, descripcion_en: $('#eDesEn').value.trim() || null,
       portada_alt_en: $('#eAltEn').value.trim() || null,
-      contenido_en: quillEn.getText().trim() ? window.BLOG.limpiar(quillEn.root.innerHTML) : null,
+      contenido_en: quillEn.getText().trim() ? window.BLOG.limpiar(aRef(quillEn.root.innerHTML), true) : null,
       galeria: editando.galeria.map(g => ({ url: g.url, alt: g.alt || '' })),
       etiquetas: [...new Set($('#eTags').value.split(',').map(s => s.trim().replace(/\s+/g, ' ').slice(0, 30)).filter(Boolean))].slice(0, 12)
     };
   }
   async function guardar(estado){
+    await subirPegadas(quill); await subirPegadas(quillEn);
     const d = datos();
     if (!d.titulo){ aviso('Escribe un título antes de guardar.', true); $('#eTit').focus(); return; }
     const algoEn = d.titulo_en || d.subtitulo_en || d.descripcion_en || d.contenido_en;
@@ -417,17 +395,12 @@
     if (estado === 'publicado' && !d.portada_url && !confirm('El artículo no tiene imagen de portada. ¿Publicarlo igualmente?')) return;
     const fila = { ...d, estado };
     let res;
-    if (editando.nuevo){
-      let slug = slugDe(d.titulo), n = 1;
-      while (true){
-        res = await sb.from('blog_posts').insert({ id: editando.id, slug, ...fila }).select().single();
-        if (!res.error || res.error.code !== '23505' || n > 20) break;
-        n++; slug = `${slugDe(d.titulo).slice(0, 76)}-${n}`;
-      }
-    } else {
-      res = await sb.from('blog_posts').update(fila).eq('id', editando.id).select().single();
-    }
-    if (res.error){ aviso('No se ha podido guardar. Revisa tu conexión e inténtalo de nuevo.', true); return; }
+    try {
+      // dirección del artículo (slug): se fija la primera vez y no cambia, para no romper enlaces compartidos
+      let slug = editando.slug;
+      if (!slug){ const base = slugDe(d.titulo); slug = base; for (let n = 2; n < 30 && !(await A.slugLibre(slug, editando.id)); n++) slug = `${base.slice(0, 76)}-${n}`; }
+      res = { data: await A.guardarPost(editando.id, { ...fila, slug }, editando.nuevo) };
+    } catch (e){ aviso('No se ha podido guardar. Revisa tu conexión e inténtalo de nuevo.', true); return; }
     sucio = false;
     limpiarFotos(res.data);
     aviso({ borrador: 'Borrador guardado.', publicado: '¡Publicado! Ya se ve en la web.', retirado: 'Retirado de la web. Sigue guardado en Retiradas.' }[estado]);
@@ -448,5 +421,5 @@
     addEventListener('keydown', function k(e){ if (e.key === 'Escape'){ cerrar(); removeEventListener('keydown', k); } });
   }
 
-  entrar();
+  A.alCambiarSesion(entrar);
 })();
