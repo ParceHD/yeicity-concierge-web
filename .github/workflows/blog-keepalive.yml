@@ -1,10 +1,10 @@
 # Mantiene despierto el proyecto gratuito de Supabase (se pausa tras 7 días sin actividad).
-# Cada 3 días hace una lectura de los artículos publicados con la clave pública.
+# Cada día hace una lectura de los artículos publicados con la clave pública.
 # Para activarlo: copiar este archivo a .github/workflows/blog-keepalive.yml en el repo (necesita permiso "workflow").
 name: Blog · mantener Supabase activo
 on:
   schedule:
-    - cron: '17 6 */3 * *'
+    - cron: '17 6 * * *'
   workflow_dispatch:
 jobs:
   ping:
